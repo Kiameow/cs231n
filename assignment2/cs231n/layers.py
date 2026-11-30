@@ -1,3 +1,4 @@
+from asyncio import constants
 from builtins import range
 import numpy as np
 
@@ -542,7 +543,31 @@ def conv_forward_naive(x, w, b, conv_param):
     # TODO: Implement the convolutional forward pass.                         #
     # Hint: you can use the function np.pad for padding.                      #
     ###########################################################################
+    stride = conv_param['stride']
+    pad = conv_param['pad']
 
+    N, C, H, W = x.shape
+    F, C, HH, WW = w.shape
+    H_prime = 1 + (H + 2 * pad - HH) // stride
+    W_prime = 1 + (W + 2 * pad - WW) // stride
+
+    x_pad = np.pad(
+        x,
+        ((0,0), (0,0), (pad, pad), (pad, pad)),
+        mode="constant"
+    )
+
+    out = np.zeros((N, F, H_prime, W_prime), dtype=x.dtype)
+    for h_idx in range(H_prime):
+        for w_idx in range(W_prime):
+            h_start = h_idx * stride
+            w_start = w_idx * stride
+
+            patch = x_pad[:, :, h_start:h_start+HH, w_start:w_start+WW]
+            patch_flat = patch.reshape(N, -1)
+            w_flat = w.reshape(F, -1)
+
+            out[:, :, h_idx, w_idx] = patch_flat @ w_flat.T + b
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -566,7 +591,47 @@ def conv_backward_naive(dout, cache):
     ###########################################################################
     # TODO: Implement the convolutional backward pass.                        #
     ###########################################################################
+    x, w, b, conv_param = cache
+    stride = conv_param['stride']
+    pad = conv_param['pad']
 
+    N, C, H, W = x.shape
+    F, C, HH, WW = w.shape
+    _, _, H_prime, W_prime = dout.shape
+
+    # 重新 pad 输入（forward 里没存 x_pad，这里重建）
+    x_pad = np.pad(x, ((0,0),(0,0),(pad,pad),(pad,pad)), mode='constant')
+
+    dx_pad = np.zeros_like(x_pad)
+    dw = np.zeros_like(w)
+    db = np.zeros_like(b)
+
+    w_flat = w.reshape(F, -1)          # (F, K), K = C*HH*WW
+
+    for h_idx in range(H_prime):
+        for w_idx in range(W_prime):
+            h_start = h_idx * stride
+            w_start = w_idx * stride
+
+            # 取出 forward 时用的 patch
+            patch = x_pad[:, :, h_start:h_start+HH, w_start:w_start+WW]
+            patch_flat = patch.reshape(N, -1)          # (N, K)
+
+            dout_flat = dout[:, :, h_idx, w_idx]        # (N, F)
+
+            # ---- dw: (F, K) ----
+            dw += (dout_flat.T @ patch_flat).reshape(F, C, HH, WW)
+
+            # ---- dx: (N, K) -> (N,C,HH,WW), 散射回 dx_pad ----
+            dpatch_flat = dout_flat @ w_flat            # (N, K)
+            dpatch = dpatch_flat.reshape(N, C, HH, WW)
+            dx_pad[:, :, h_start:h_start+HH, w_start:w_start+WW] += dpatch
+
+            # ---- db: (F,) ----
+            db += dout_flat.sum(axis=0)
+
+    # 去掉 padding 部分：padding 是常数 0，不参与梯度
+    dx = dx_pad[:, :, pad:pad+H, pad:pad+W]
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -597,7 +662,24 @@ def max_pool_forward_naive(x, pool_param):
     ###########################################################################
     # TODO: Implement the max-pooling forward pass                            #
     ###########################################################################
+    stride = pool_param['stride']
+    HH = pool_param['pool_height']
+    WW = pool_param['pool_width']
 
+    N, C, H, W = x.shape
+    H_prime = 1 + (H - HH) // stride
+    W_prime = 1 + (W - WW) // stride
+
+    out = np.zeros((N, C, H_prime, W_prime), dtype=x.dtype)
+    for h_idx in range(H_prime):
+        for w_idx in range(W_prime):
+            h_start = h_idx * stride
+            w_start = w_idx * stride
+
+            patch = x[:, :, h_start:h_start+HH, w_start:w_start+WW]
+            patch_flat = patch.reshape(N, C, -1)
+
+            out[:, :, h_idx, w_idx] = np.max(patch_flat, axis=2)
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -619,7 +701,31 @@ def max_pool_backward_naive(dout, cache):
     ###########################################################################
     # TODO: Implement the max-pooling backward pass                           #
     ###########################################################################
+    N, C, H_prime, W_prime = dout.shape
+    x, pool_param = cache
+    stride = pool_param['stride']
+    HH = pool_param['pool_height']
+    WW = pool_param['pool_width']
+    _, _, H, W = x.shape
 
+    dx = np.zeros((N, C, H, W), dtype=x.dtype)
+    for h_idx in range(H_prime):
+        for w_idx in range(W_prime):
+            h_start = h_idx * stride
+            w_start = w_idx * stride
+
+            patch = x[:, :, h_start:h_start+HH, w_start:w_start+WW]
+            patch_flat = patch.reshape(N, C, -1)
+            patch_max_idx = np.argmax(patch_flat, axis=2)
+
+            dpatch_flat = np.zeros_like(patch_flat)
+
+            n_idx = np.arange(N)[:, None]
+            c_idx = np.arange(C)[None, :]
+            dpatch_flat[n_idx, c_idx, patch_max_idx] = dout[:, :, h_idx, w_idx]
+
+            dpatch = dpatch_flat.reshape(N, C, HH, WW)
+            dx[:, :, h_start:h_start+HH, w_start:w_start+WW] += dpatch
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -656,7 +762,10 @@ def spatial_batchnorm_forward(x, gamma, beta, bn_param):
     # vanilla version of batch normalization you implemented above.           #
     # Your implementation should be very short; ours is less than five lines. #
     ###########################################################################
-
+    N, C, H, W = x.shape
+    x_flat = x.reshape(-1, C)
+    out, cache = batchnorm_forward(x_flat, gamma=gamma, beta=beta, bn_param=bn_param)
+    out = out.reshape(N, C, H, W)
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -685,7 +794,10 @@ def spatial_batchnorm_backward(dout, cache):
     # vanilla version of batch normalization you implemented above.           #
     # Your implementation should be very short; ours is less than five lines. #
     ###########################################################################
-
+    N, C, H, W = dout.shape
+    dout_flat = dout.reshape(-1, C)
+    dx, dgamma, dbeta = batchnorm_backward(dout_flat, cache)
+    dx = dx.reshape(N, C, H, W)
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -722,7 +834,27 @@ def spatial_groupnorm_forward(x, gamma, beta, G, gn_param):
     # the bulk of the code is similar to both train-time batch normalization  #
     # and layer normalization!                                                #
     ###########################################################################
+    N, C, H, W = x.shape
+    D = C // G                      # 每组的通道数
+    m = D * H * W                   # 每组归一化的元素个数
 
+    # 1) reshape 成 (N, G, D*H*W)，把 (C, H, W) 中属于同一组的展平到一起
+    x_grouped = x.reshape(N, G, m)
+
+    # 2) 逐组计算均值/方差（axis=2，即每组内部）
+    mu  = x_grouped.mean(axis=2, keepdims=True)          # (N, G, 1)
+    var = x_grouped.var(axis=2,  keepdims=True)          # (N, G, 1)
+    inv_std = 1.0 / np.sqrt(var + eps)                   # (N, G, 1)
+
+    # 3) 归一化
+    x_hat_grouped = (x_grouped - mu) * inv_std           # (N, G, m)
+    x_hat = x_hat_grouped.reshape(N, C, H, W)            # 回到原形状
+
+    # 4) 逐通道 affine（gamma/beta 形状 (1,C,1,1)）
+    out = gamma * x_hat + beta
+
+    # 5) 缓存反向传播所需量
+    cache = (x_hat, gamma, inv_std, G, D, m, eps)
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################
@@ -747,7 +879,24 @@ def spatial_groupnorm_backward(dout, cache):
     # TODO: Implement the backward pass for spatial group normalization.      #
     # This will be extremely similar to the layer norm implementation.        #
     ###########################################################################
+    x_hat, gamma, inv_std, G, D, m, eps = cache
+    N, C, H, W = dout.shape
 
+    # 逐通道的 dgamma / dbeta
+    dgamma = np.sum(dout * x_hat, axis=(0, 2, 3), keepdims=True)   # (1,C,1,1)
+    dbeta  = np.sum(dout,        axis=(0, 2, 3), keepdims=True)   # (1,C,1,1)
+
+    dx_hat = dout * gamma                                         # (N,C,H,W)
+
+    # 再分组 → 沿 group 维度做 layernorm 的 dx 公式
+    dx_hat_g = dx_hat.reshape(N, G, m)
+    x_hat_g  = x_hat.reshape(N, G, m)
+
+    sum_dx    = dx_hat_g.sum(axis=2, keepdims=True)
+    sum_dx_xh = (dx_hat_g * x_hat_g).sum(axis=2, keepdims=True)
+
+    dx_g = inv_std / m * (m * dx_hat_g - sum_dx - x_hat_g * sum_dx_xh)
+    dx = dx_g.reshape(N, C, H, W)
     ###########################################################################
     #                             END OF YOUR CODE                            #
     ###########################################################################

@@ -61,7 +61,16 @@ class ThreeLayerConvNet(object):
         # **the width and height of the input are preserved**. Take a look at      #
         # the start of the loss() function to see how that happens.                #
         ############################################################################
+        C, H, W = input_dim
+        self.params["W1"] = np.random.randn(num_filters, C, filter_size, filter_size) * weight_scale
+        self.params["b1"] = np.zeros(num_filters)
 
+        pool_out_dim_h, pool_out_dim_w = H // 2, W // 2
+        self.params["W2"] = np.random.randn(num_filters * pool_out_dim_h * pool_out_dim_w, hidden_dim) * weight_scale
+        self.params["b2"] = np.zeros(hidden_dim)
+
+        self.params["W3"] = np.random.randn(hidden_dim, num_classes) * weight_scale
+        self.params["b3"] = np.zeros(num_classes)
         ############################################################################
         #                             END OF YOUR CODE                             #
         ############################################################################
@@ -96,7 +105,11 @@ class ThreeLayerConvNet(object):
         # Remember you can use the functions defined in cs231n/fast_layers.py and  #
         # cs231n/layer_utils.py in your implementation (already imported).         #
         ############################################################################
+        N, C, H, W = X.shape
 
+        scores, cache_layer1 = conv_relu_pool_forward(X, W1, b1, conv_param=conv_param, pool_param=pool_param)
+        scores, cache_layer2 = affine_relu_forward(scores, W2, b2)
+        scores, cache_layer3 = affine_forward(scores, W3, b3)
         ############################################################################
         #                             END OF YOUR CODE                             #
         ############################################################################
@@ -115,7 +128,20 @@ class ThreeLayerConvNet(object):
         # automated tests, make sure that your L2 regularization includes a factor #
         # of 0.5 to simplify the expression for the gradient.                      #
         ############################################################################
+        loss, downstream_grad = softmax_loss(scores, y)
 
+        loss_reg = (np.sum(self.params["W1"] ** 2) +
+                    np.sum(self.params["W2"] ** 2) +
+                    np.sum(self.params["W3"] ** 2))
+        loss += 0.5 * self.reg * loss_reg
+
+        dout3, grads["W3"], grads["b3"] = affine_backward(downstream_grad, cache_layer3)
+        dout2, grads["W2"], grads["b2"] = affine_relu_backward(dout3, cache_layer2)
+        dout1, grads["W1"], grads["b1"] = conv_relu_pool_backward(dout2, cache_layer1)
+
+        grads["W1"] += self.reg * self.params["W1"]
+        grads["W2"] += self.reg * self.params["W2"]
+        grads["W3"] += self.reg * self.params["W3"]
         ############################################################################
         #                             END OF YOUR CODE                             #
         ############################################################################
